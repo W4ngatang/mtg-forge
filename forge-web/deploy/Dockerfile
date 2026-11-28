@@ -1,6 +1,8 @@
 # The Forge web server, as deploy.sh stages it: the server jar and the part of Forge's res
 # folder the server uses. Saved shared decks live on the volume mounted at /data.
-FROM eclipse-temurin:21-jre
+# Microsoft's build of OpenJDK 21, from its own registry: Docker Hub limits anonymous pulls, which
+# made deploys from cloud sessions fail
+FROM mcr.microsoft.com/openjdk/jdk:21-ubuntu
 
 WORKDIR /app
 COPY res /app/res
