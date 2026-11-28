@@ -122,9 +122,14 @@ textarea { min-height: 220px; font-family: ui-monospace, Menlo, monospace; font-
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto minmax(0, 1fr) auto auto auto;
   grid-template-areas: "opp" "oppfield" "middle" "myfield" "me" "hand" "bar";
+  /* one column, never wider than the screen: a wide row scrolls on its own instead of stretching the board */
+  grid-template-columns: minmax(0, 1fr);
+  width: 100%;
   padding-top: var(--safe-top);
   overflow: hidden;
 }
+.game > * { min-width: 0; }
+.side { display: contents; }
 .player-bar {
   display: flex; align-items: center; gap: 8px;
   padding: 6px 10px;
@@ -155,7 +160,11 @@ textarea { min-height: 220px; font-family: ui-monospace, Menlo, monospace; font-
 .opp .turn-pill { background: var(--theirs); color: #2a0f04; }
 .chip.thinking { color: var(--theirs); border-color: rgba(255,138,92,.5); animation: pulse 1.2s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: .45; } }
-.player-bar .chips { display: flex; gap: 4px; margin-left: auto; align-items: center; }
+.player-bar .chips { display: flex; gap: 4px; margin-left: auto; align-items: center; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.player-bar .chips::-webkit-scrollbar { display: none; }
+.player-bar .chips > * { flex: 0 0 auto; }
+.player-bar .name { min-width: 0; flex: 0 1 auto; }
+.hand-chip { border-color: var(--gold-2); color: var(--gold); }
 .player-bar.target { box-shadow: inset 0 0 0 2px var(--accent); }
 .player-bar.chosen { box-shadow: inset 0 0 0 2px var(--ok); }
 
@@ -523,3 +532,77 @@ textarea { min-height: 220px; font-family: ui-monospace, Menlo, monospace; font-
 .pip-R { background: #f3a68e; } .pip-G { background: #9fd7a8; } .pip-C { background: #cfd3d8; }
 /* holding a result shows it large, so the phone's own image menu must not open */
 .result { -webkit-touch-callout: none; user-select: none; -webkit-user-select: none; touch-action: manipulation; }
+
+/* ---------- the Basic Land Game: your basics ---------- */
+.basics-picks { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
+.basic-tile {
+  position: relative; padding: 0; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; cursor: pointer;
+  aspect-ratio: 63 / 88; background: var(--panel-2); color: var(--fg); box-shadow: 0 2px 6px rgba(0,0,0,.4);
+}
+.basic-tile img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.basic-tile:hover { border-color: var(--gold-2); }
+.basic-random { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 6px; font-size: 11px; color: var(--muted); text-align: center; }
+.basic-name {
+  position: absolute; left: 0; right: 0; bottom: 0; padding: 3px 2px; font-size: 11px; font-weight: 700;
+  background: rgba(0,0,0,.65); text-align: center;
+}
+.art-sheet .sheet { max-height: 88dvh; }
+.art-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 8px; }
+.art {
+  position: relative; padding: 0; border: 2px solid transparent; border-radius: 8px; overflow: hidden; cursor: pointer;
+  background: var(--panel-2); aspect-ratio: 63 / 88;
+}
+.art img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.art.on { border-color: var(--gold); box-shadow: 0 0 12px rgba(232,193,112,.4); }
+.art-label {
+  position: absolute; left: 0; right: 0; bottom: 0; padding: 2px 3px; font-size: 9px; line-height: 1.2;
+  background: rgba(0,0,0,.7); color: #ddd; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.btn.on { border-color: var(--gold); box-shadow: inset 0 0 0 1px var(--gold); }
+
+/* zones scroll both ways rather than push the board wider */
+.field { overflow: auto; }
+.cards { min-width: 0; }
+.action-bar { grid-template-columns: minmax(0, 1fr) auto auto; }
+
+/* your hand in a sheet, above dialogs */
+.hand-sheet { z-index: 25; }
+.hand-grid { grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)) !important; }
+.hand-grid .card { width: 100%; }
+
+/* ---------- phones held sideways: board on the left, hand and buttons on the right ---------- */
+@media (orientation: landscape) and (max-height: 560px) {
+  :root { --card-w: 13vh; --land-w: 10vh; --hand-w: 100%; }
+  .game {
+    grid-template-columns: minmax(0, 1fr) minmax(200px, 30vw);
+    grid-template-rows: auto minmax(0, 1fr) auto minmax(0, 1fr) auto;
+    grid-template-areas: "opp side" "oppfield side" "middle side" "myfield side" "me side";
+    padding-left: env(safe-area-inset-left, 0px); padding-right: env(safe-area-inset-right, 0px);
+  }
+  .side {
+    grid-area: side; display: flex; flex-direction: column; min-height: 0;
+    border-left: 1px solid var(--line); background: #0b0f14;
+  }
+  .side .hand {
+    flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden;
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(64px, 1fr)); align-content: start;
+    gap: 6px; padding: 8px; box-shadow: none;
+  }
+  .side .hand .card { width: 100%; flex: none; }
+  .side .action-bar {
+    grid-template-columns: 1fr 1fr; grid-template-areas: "prompt prompt" "cancel ok";
+    padding: 6px 8px calc(6px + var(--safe-bottom)); gap: 6px;
+  }
+  .side .action-bar .prompt { grid-column: 1 / -1; font-size: 12px; max-height: 3.9em; }
+  .side .action-bar .btn { min-width: 0; min-height: 38px; padding: 6px 8px; }
+  .player-bar { min-height: 34px; padding: 3px 8px; }
+  .player-bar .life { min-width: 30px; height: 30px; font-size: 15px; }
+  .menu-btn { width: 30px; height: 30px; font-size: 15px; }
+  .middle { padding: 2px 8px; min-height: 0; }
+  .turn-row { flex-wrap: nowrap; }
+  .phase-strip { flex: 1 1 auto; }
+  .field { padding: 4px 6px; }
+  .tray { bottom: 8px; left: 8px; right: calc(30vw + 8px); }
+  .tray-cards .card { flex: 0 0 11vh; width: 11vh; }
+  .turn-splash span { font-size: 22px; }
+}

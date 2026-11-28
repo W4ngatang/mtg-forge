@@ -111,12 +111,12 @@ public class WebServer {
         }
     }
 
-    synchronized GameRoom newRoom(WebFormat format, String hostName, forge.deck.Deck deck, boolean againstFriend) {
+    synchronized GameRoom newRoom(WebFormat format, String hostName, forge.deck.Deck deck, boolean againstFriend, com.google.gson.JsonElement basics) {
         rooms.values().removeIf(GameRoom::isStale);
         if (rooms.size() >= MAX_GAMES) {
             throw new ApiServlet.ApiError(503, "The server is running as many games as it can. Try again later.");
         }
-        GameRoom room = againstFriend ? GameRoom.againstFriend(format, hostName, deck) : GameRoom.againstComputer(format, hostName, deck);
+        GameRoom room = againstFriend ? GameRoom.againstFriend(format, hostName, deck, basics) : GameRoom.againstComputer(format, hostName, deck, basics);
         rooms.put(room.id, room);
         return room;
     }

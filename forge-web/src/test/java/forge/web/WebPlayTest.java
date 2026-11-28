@@ -511,6 +511,50 @@ public class WebPlayTest {
     }
 
     @Test(timeOut = 300_000)
+    public void testBasicLandGameDealsThePrintingsEachPlayerPicked() throws Exception {
+        JsonObject basics = api("GET", "/basics", null, false).getValue().getAsJsonObject();
+        JsonObject picks = new JsonObject();
+        for (String land : new String[] { "Plains", "Island", "Swamp", "Mountain", "Forest" }) {
+            assertTrue(basics.getAsJsonArray(land).size() > 10, land + " printings: " + basics.getAsJsonArray(land).size());
+            picks.addProperty(land, basics.getAsJsonArray(land).get(3).getAsString());
+        }
+        Map.Entry<Integer, JsonElement> r = api("POST", "/games",
+                "{\"format\":\"BASIC_LAND_GAME\",\"vs\":\"computer\",\"name\":\"Bot\",\"basics\":" + picks + "}", true);
+        assertEquals((int) r.getKey(), 200, r.getValue().toString());
+        // the bot answers the coin toss and mulligans (a passive one could leave the game waiting)
+        Bot bot = playSeat(r.getValue().getAsJsonObject(), 41);
+        until(() -> bot.state != null && bot.state.getAsJsonArray("players").size() == 2 && myLands(bot).size() >= 5, 120_000);
+        // every basic of mine is the printing picked for it: one art per land per player
+        for (JsonElement e : myLands(bot)) {
+            JsonObject c = e.getAsJsonObject();
+            String land = c.get("name").getAsString();
+            assertTrue(picks.has(land), "not a basic: " + c);
+            assertEquals(c.get("img").getAsString() + ":" + c.get("num").getAsString(), picks.get(land).getAsString(), c.toString());
+        }
+        bot.session.close();
+    }
+
+    private static JsonArray myLands(Bot bot) {
+        JsonArray out = new JsonArray();
+        if (bot.state.get("you").getAsInt() < 0) {
+            return out; // the first state can come before the seats are known
+        }
+        JsonObject me = seat(bot);
+        out.addAll(me.getAsJsonArray("hand"));
+        out.addAll(me.getAsJsonArray("battlefield"));
+        return out;
+    }
+
+    private static JsonObject seat(Bot bot) {
+        for (JsonElement p : bot.state.getAsJsonArray("players")) {
+            if (p.getAsJsonObject().get("id").getAsInt() == bot.state.get("you").getAsInt()) {
+                return p.getAsJsonObject();
+            }
+        }
+        throw new AssertionError("no seat of mine in " + bot.state);
+    }
+
+    @Test(timeOut = 300_000)
     public void testSharedDeckListsAreCheckedSavedAndUsed() throws Exception {
         JsonObject bad = api("POST", "/decks/check", "{\"text\":\"4 Brainstorm\\n2 Not A Real Card\"}", false).getValue().getAsJsonObject();
         assertEquals(bad.getAsJsonArray("problems").size(), 1, bad.toString());

@@ -234,6 +234,7 @@ async function newGamePage() {
       if (choice.deck === "text") body.append(paste, h("div", { class: "row" },
         h("button", { class: "btn small", onclick: checkPaste }, "Check list"), pasteMsg));
     }
+    if (fmt.id === "BASIC_LAND_GAME") body.append(h("h2", {}, "Your lands"), basicsPanel());
     body.append(h("h2", {}, "Your name"), name, err,
       h("button", { class: "btn primary block", onclick: create }, choice.vs === "friend" ? "Create and get the invite link" : "Start game"));
   }
@@ -253,7 +254,7 @@ async function newGamePage() {
     const deck = choice.deck === "saved" ? { kind: "saved", name: savedSelect.value }
       : choice.deck === "text" ? { kind: "text", text: paste.value } : { kind: "standard" };
     try {
-      const r = await api("POST", "/games", { format: choice.format, vs: choice.vs, name: name.value, deck });
+      const r = await api("POST", "/games", { format: choice.format, vs: choice.vs, name: name.value, deck, basics: basicsForServer() });
       const fmt = formats.find(f => f.id === choice.format);
       rememberSeat(r.game, r.seat, `${fmt.label} vs ${choice.vs === "friend" ? "a friend" : "the computer"}`);
       if (r.invite) store.set("invite." + r.game, r.invite);
@@ -262,6 +263,101 @@ async function newGamePage() {
   }
   render();
   p.append(body);
+}
+
+// ---------- the Basic Land Game: your basics ----------
+const BASIC_NAMES = ["Plains", "Island", "Swamp", "Mountain", "Forest"];
+let forgeBasics = null; // basic -> Set of "set:number" printings Forge has
+const basicArt = {};    // basic -> [{key, small, normal, set, label}] once loaded from Scryfall
+
+/** The picks saved in this browser: {Plains: {key, small, normal, label}, ...}. */
+function myBasics() { return store.get("basics", {}); }
+/** What the server needs: {Plains: "lea:286", ...}; a basic without a pick gets a random art. */
+function basicsForServer() {
+  const out = {};
+  for (const [n, b] of Object.entries(myBasics())) if (b && b.key) out[n] = b.key;
+  return out;
+}
+
+/** Each basic's printings, with art, from Scryfall's search: one request per 175 printings. */
+async function loadBasicArt(name, onPage) {
+  if (basicArt[name]) { onPage(basicArt[name], true); return; }
+  if (!forgeBasics) {
+    const r = await api("GET", "/basics");
+    forgeBasics = {};
+    for (const [n, keys] of Object.entries(r)) forgeBasics[n] = new Set(keys);
+  }
+  const have = forgeBasics[name] || new Set();
+  const list = [], seenArt = new Set();
+  let url = `${SCRYFALL}/cards/search?unique=prints&order=released&dir=desc&q=${encodeURIComponent(`!"${name}" game:paper`)}`;
+  while (url) {
+    const res = await fetch(url, { headers: { Accept: "application/json" } });
+    if (!res.ok) throw new Error("Scryfall didn't answer.");
+    const data = await res.json();
+    for (const c of data.data || []) {
+      const key = `${c.set}:${c.collector_number}`.toLowerCase();
+      if (!have.has(key)) continue; // a printing Forge doesn't have would show some other art in the game
+      const art = c.illustration_id || key;
+      if (seenArt.has(art)) continue; // the same painting reprinted: show it once
+      seenArt.add(art);
+      const uris = c.image_uris || {};
+      if (!uris.small) continue;
+      list.push({ key, small: uris.small, normal: uris.normal, label: `${c.set_name} (${c.released_at ? c.released_at.slice(0, 4) : ""})` });
+    }
+    onPage(list.slice(), !data.has_more);
+    url = data.has_more ? data.next_page : null;
+    if (url) await new Promise(r => setTimeout(r, 120)); // Scryfall asks for at most ten requests a second
+  }
+  basicArt[name] = list;
+}
+
+/** "Your lands": a tile per basic showing the chosen art; tapping one opens its picker. */
+function basicsPanel() {
+  const box = h("div", { class: "basics-picks" });
+  const draw = () => {
+    box.textContent = "";
+    const picks = myBasics();
+    for (const n of BASIC_NAMES) {
+      const b = picks[n];
+      box.append(h("button", { class: "basic-tile", title: `Choose your ${n}`, onclick: () => basicPicker(n, draw) },
+        b && b.small ? h("img", { src: b.small, alt: n, loading: "lazy", draggable: "false" }) : h("span", { class: "basic-random" }, "Random art"),
+        h("span", { class: "basic-name" }, n)));
+    }
+  };
+  draw();
+  return h("div", { class: "stack-v" },
+    h("div", { class: "muted small" }, "All ten of each basic in your deck use the art you pick here. Tap one to change it."), box);
+}
+
+function basicPicker(name, done) {
+  closeSheets();
+  const grid = h("div", { class: "art-grid" });
+  const status = h("div", { class: "muted small" }, "Loading the art from Scryfall…");
+  const current = (myBasics()[name] || {}).key;
+  const choose = pick => {
+    const all = myBasics();
+    if (pick) all[name] = pick; else delete all[name];
+    store.set("basics", all);
+    s.remove(); done();
+  };
+  const s = sheet([
+    h("h3", {}, `Your ${name}`),
+    h("button", { class: "btn block" + (current ? "" : " on"), onclick: () => choose(null) }, "Random art (a new one each game)"),
+    status, grid,
+    h("div", { class: "actions" }, h("button", { class: "btn", onclick: () => s.remove() }, "Close")),
+  ], () => s.remove());
+  s.classList.add("art-sheet");
+  let shown = 0;
+  loadBasicArt(name, (list, last) => {
+    for (const a of list.slice(shown)) {
+      const tile = h("button", { class: "art" + (a.key === current ? " on" : ""), title: a.label, onclick: () => choose(a) },
+        h("img", { src: a.small, alt: `${name}, ${a.label}`, loading: "lazy", draggable: "false" }),
+        h("span", { class: "art-label" }, a.label));
+      grid.append(tile);
+    }
+    shown = list.length;
+    status.textContent = last ? `${list.length} arts. Tap one to use it for all your ${name === "Plains" ? name : name + "s"}.` : `Loading… ${list.length} so far`;
+  }).catch(e => { status.className = "error"; status.textContent = e.message + " Try again in a moment."; });
 }
 
 // ---------- join from an invite ----------
@@ -277,12 +373,13 @@ async function joinPage(game, invite) {
   const err = h("div", { class: "error" });
   p.append(h("div", { class: "panel stack-v" },
     h("div", {}, `${info.host} invited you to a game of ${info.format}.`),
-    h("label", { class: "field" }, "Your name", name), err,
+    h("label", { class: "field" }, "Your name", name),
+    info.formatId === "BASIC_LAND_GAME" ? [h("b", {}, "Your lands"), basicsPanel()] : null, err,
     h("button", { class: "btn primary", onclick: async ev => {
       ev.target.disabled = true;
       store.set("name", name.value.trim());
       try {
-        const r = await api("POST", `/games/${encodeURIComponent(game)}/join`, { invite, name: name.value });
+        const r = await api("POST", `/games/${encodeURIComponent(game)}/join`, { invite, name: name.value, basics: basicsForServer() });
         rememberSeat(r.game, r.seat, `${info.format} vs ${info.host}`);
         go("#/play/" + encodeURIComponent(r.game));
       } catch (e) { err.textContent = e.message; ev.target.disabled = false; }
@@ -710,7 +807,7 @@ const PHASES = {
 
 // ---------- cards ----------
 function imageUrl(c, size) {
-  return `/img?name=${encodeURIComponent(c.name)}${c.img ? "&set=" + encodeURIComponent(c.img) : ""}&size=${size}`;
+  return `/img?name=${encodeURIComponent(c.name)}${c.img ? "&set=" + encodeURIComponent(c.img) : ""}${c.img && c.num ? "&num=" + encodeURIComponent(c.num) : ""}&size=${size}`;
 }
 function textFace(c) {
   return h("div", { class: "text-face" },
@@ -949,6 +1046,7 @@ function playerBar(p, cls) {
     chips.push(h("button", { class: `chip mana mana-${color}`, onclick: e => { e.stopPropagation(); if (mine) send({ t: "mana", color }); } }, `${color} ${n}`));
   }
   if (!mine) chips.push(h("span", { class: "chip" }, `Hand ${p.handCount}`));
+  else chips.push(h("button", { class: "chip hand-chip", title: "Show your hand", onclick: e => { e.stopPropagation(); handSheet(); } }, `Hand ${p.hand.length}`));
   chips.push(h("span", { class: "chip" }, `${sharedLib ? "Shared library" : "Library"} ${p.libraryCount}`));
   if (p.graveyard.length) chips.push(h("button", { class: "chip", onclick: e => { e.stopPropagation(); zoneSheet(sharedGy ? "Shared graveyard" : `${mine ? "Your" : p.name + "'s"} graveyard`, p.graveyard); } }, `GY ${p.graveyard.length}`));
   if (p.exile.length) chips.push(h("button", { class: "chip", onclick: e => { e.stopPropagation(); zoneSheet(`${mine ? "Your" : p.name + "'s"} exile`, p.exile); } }, `Exile ${p.exile.length}`));
@@ -1096,7 +1194,8 @@ function renderGame() {
   const oppField = fieldEl(oppP, "opp"); oppField.dataset.scroll = "opp";
   const myField = fieldEl(meP, "me"); myField.dataset.scroll = "me";
   const game = h("div", { class: "game" },
-    playerBar(oppP, "opp"), oppField, middleEl(), myField, playerBar(meP, "me"), hand, actionBar(), offBoardTray(meP, oppP));
+    playerBar(oppP, "opp"), oppField, middleEl(), myField, playerBar(meP, "me"),
+    h("div", { class: "side" }, hand, actionBar()), offBoardTray(meP, oppP));
 
   app.textContent = "";
   app.append(game);
@@ -1105,6 +1204,7 @@ function renderGame() {
     if (s) { el.scrollLeft = s[0]; el.scrollTop = s[1]; }
   });
   if (preview && !preview.anchor.isConnected) hidePreview();
+  refreshHandSheet();
   const turnKey = st.turn + ":" + st.activePlayer;
   if (st.turn && G.turnKey !== turnKey && !st.gameOver) turnSplash(st.activePlayer === st.you);
   G.turnKey = turnKey;
@@ -1142,6 +1242,30 @@ function turnSplash(mine) {
   const s = h("div", { class: "turn-splash " + (mine ? "mine" : "theirs") }, h("span", {}, mine ? "Your turn" : `${opp() ? opp().name : "Opponent"}'s turn`));
   document.body.append(s);
   setTimeout(() => s.remove(), 1600);
+}
+
+// ---------- your hand, any time ----------
+/** Your hand in a sheet above everything else, dialogs included; it follows the game while open. */
+function handSheet() {
+  if (document.querySelector(".hand-sheet")) return; // already open
+  const grid = h("div", { class: "grid hand-grid" });
+  const s = sheet([
+    h("h3", {}, "Your hand"), grid,
+    h("div", { class: "actions" }, h("button", { class: "btn", onclick: () => s.remove() }, "Close")),
+  ], () => s.remove());
+  s.classList.add("hand-sheet");
+  refreshHandSheet();
+}
+function refreshHandSheet() {
+  const grid = document.querySelector(".hand-sheet .hand-grid");
+  const meP = G.state && me();
+  if (!grid || !meP) return;
+  grid.textContent = "";
+  const cards = arranged("hand", meP.hand);
+  if (!cards.length) grid.append(h("div", { class: "muted" }, "Your hand is empty."));
+  for (const c of cards) grid.append(cardEl(c, { noCache: true, size: "normal" }));
+  const title = document.querySelector(".hand-sheet h3");
+  if (title) title.textContent = `Your hand (${cards.length})`;
 }
 
 // ---------- sheets ----------
@@ -1195,7 +1319,8 @@ function renderAsk() {
   const head = [h("h3", {}, q.title || "Choose"), (q.text || q.top) ? h("div", { class: "sub" }, [q.text, q.top && q.kind === "order" ? `First pick goes ${q.top.toLowerCase()}.` : ""].filter(Boolean).join("\n")) : null];
   const body = h("div", {});
   const actions = h("div", { class: "actions" });
-  const hide = h("button", { class: "btn", onclick: () => { G.askHidden = true; renderAsk(); } }, "See board");
+  const hide = [h("button", { class: "btn", onclick: () => { G.askHidden = true; renderAsk(); } }, "See board"),
+    h("button", { class: "btn", onclick: handSheet }, "Your hand")];
 
   if (q.reveal) body.append(h("div", { class: "sub" }, q.revealText || "Revealed:"), h("div", { class: "grid" }, q.reveal.map(c => cardEl(c, { noCache: true }))));
 

@@ -126,6 +126,10 @@ final class StateJson {
         String scryfall = scryfallSet(s.getSetCode());
         if (scryfall != null) {
             o.addProperty("img", scryfall); // the set code Scryfall's images use, which can differ from Forge's
+            String num = collectorNumber(s.getImageKey());
+            if (num != null) {
+                o.addProperty("num", num); // the exact printing, so a chosen art shows as chosen
+            }
         }
         o.addProperty("type", s.getType().toString());
         o.addProperty("cost", s.getManaCost() == null ? "" : s.getManaCost().getSimpleString());
@@ -160,6 +164,29 @@ final class StateJson {
         return text.replaceAll("(?i)<br\\s*/?>", "\n").replaceAll("<[^>]*>", "")
                 .replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&nbsp;", " ")
                 .replace("&amp;", "&").trim();
+    }
+
+    private static final java.util.Map<String, String> NUMBERS = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** The collector number of the printing an image key ("c:Plains|M19|2") names, or null. */
+    static String collectorNumber(String imageKey) {
+        if (imageKey == null || !imageKey.startsWith("c:") || forge.StaticData.instance() == null) {
+            return null;
+        }
+        String num = NUMBERS.computeIfAbsent(imageKey, k -> {
+            String[] parts = k.substring(2).split("\\|");
+            if (parts.length < 3) {
+                return "";
+            }
+            try {
+                forge.item.PaperCard p = forge.StaticData.instance().getCommonCards().getCard(parts[0], parts[1], Integer.parseInt(parts[2]));
+                String n = p == null ? null : p.getCollectorNumber();
+                return n == null || n.equals(forge.item.IPaperCard.NO_COLLECTOR_NUMBER) ? "" : n.toLowerCase();
+            } catch (RuntimeException e) {
+                return "";
+            }
+        });
+        return num.isEmpty() ? null : num;
     }
 
     private static String scryfallSet(String forgeCode) {

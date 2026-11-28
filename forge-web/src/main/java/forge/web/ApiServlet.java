@@ -27,6 +27,7 @@ import forge.deck.Deck;
  * GET    /api/session                      whether this browser is past the site password, and whether the host password given is right
  * POST   /api/login                        enter the site password
  * POST   /api/games                        create a game (host password)
+ * GET    /api/basics                       the printings of each basic, for the Basic Land Game's land picker
  * GET    /api/games/{id}?invite=TOKEN      what an invite link is for
  * POST   /api/games/{id}/join              take the friend's seat with the invite
  * GET    /api/decks                        saved shared deck lists (host password)
@@ -74,6 +75,10 @@ public class ApiServlet extends HttpServlet {
         String first = parts.length > 0 ? parts[0] : "";
         switch (method + " " + first + (parts.length > 1 ? "/" + (parts.length > 2 ? "*/" + parts[2] : "*") : "")) {
             case "GET formats": return formats();
+            case "GET basics": {
+                resp.setHeader("Cache-Control", "max-age=86400"); // only changes with a new build
+                return Basics.json();
+            }
             case "GET session": {
                 JsonObject o = new JsonObject();
                 o.addProperty("site", server.gate().admitted(req));
@@ -173,7 +178,7 @@ public class ApiServlet extends HttpServlet {
         }
         boolean friend = "friend".equals(str(b, "vs"));
         Deck deck = format.hostPicksDeck ? chosenDeck(b.has("deck") && b.get("deck").isJsonObject() ? b.getAsJsonObject("deck") : new JsonObject()) : null;
-        GameRoom room = server.newRoom(format, WebServer.playerName(str(b, "name")), deck, friend);
+        GameRoom room = server.newRoom(format, WebServer.playerName(str(b, "name")), deck, friend, b.get("basics"));
         JsonObject o = new JsonObject();
         o.addProperty("game", room.id);
         o.addProperty("seat", room.host.token);
@@ -217,13 +222,14 @@ public class ApiServlet extends HttpServlet {
         }
         JsonObject o = new JsonObject();
         o.addProperty("format", room.format.label);
+        o.addProperty("formatId", room.format.name());
         o.addProperty("host", room.host.name);
         return o;
     }
 
     private JsonObject join(String gameId, JsonObject b) {
         GameRoom room = server.room(gameId);
-        GameRoom.Seat seat = room == null ? null : room.join(str(b, "invite"), WebServer.playerName(str(b, "name")));
+        GameRoom.Seat seat = room == null ? null : room.join(str(b, "invite"), WebServer.playerName(str(b, "name")), b.get("basics"));
         if (seat == null) {
             throw new ApiError(404, "This invite has been used or has expired.");
         }

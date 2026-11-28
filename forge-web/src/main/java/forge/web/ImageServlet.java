@@ -19,7 +19,8 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
 /**
- * Card images: {@code /img?name=Brainstorm&set=ice&size=small}. Looks a card up on Scryfall once,
+ * Card images: {@code /img?name=Brainstorm&set=ice&size=small}, with {@code &num=} (the collector number)
+ * for an exact printing. Looks a card up on Scryfall once,
  * remembers where its images are, and redirects the browser to Scryfall's image servers. A board
  * shows dozens of cards and Scryfall's API asks for at most ten requests a second, so lookups are
  * spaced out here rather than made by every browser. A card Scryfall doesn't know gets a 404, and
@@ -27,6 +28,7 @@ import com.google.gson.JsonParser;
  */
 public class ImageServlet extends HttpServlet {
     private static final String API = "https://api.scryfall.com/cards/named?exact=";
+    private static final String PRINTING = "https://api.scryfall.com/cards/";
     private static final long SPACING_MS = 110;
     private static final long FORGET_MISSES_MS = 6 * 60 * 60 * 1000;
     private static final int MAX_REMEMBERED = 50_000;
@@ -46,11 +48,13 @@ public class ImageServlet extends HttpServlet {
     protected void doGet(HttpServletRequest req, HttpServletResponse resp) throws IOException {
         String name = req.getParameter("name");
         String set = req.getParameter("set");
-        if (name == null || name.isBlank() || name.length() > 150 || (set != null && !set.matches("[a-z0-9]{2,8}"))) {
+        String num = req.getParameter("num");
+        if (name == null || name.isBlank() || name.length() > 150 || (set != null && !set.matches("[a-z0-9]{2,8}"))
+                || (num != null && (set == null || !num.matches("[a-z0-9★†-]{1,10}")))) {
             resp.sendError(400);
             return;
         }
-        Images images = images(name, set);
+        Images images = images(name, set, num);
         if (images.missing()) {
             resp.setHeader("Cache-Control", "max-age=3600");
             resp.sendError(404);
@@ -60,13 +64,16 @@ public class ImageServlet extends HttpServlet {
         resp.sendRedirect("normal".equals(req.getParameter("size")) ? images.normal() : images.small());
     }
 
-    private Images images(String name, String set) {
-        String key = name.toLowerCase() + "|" + (set == null ? "" : set);
+    private Images images(String name, String set, String num) {
+        String key = name.toLowerCase() + "|" + (set == null ? "" : set) + "|" + (num == null ? "" : num);
         Images cached = known.get(key);
         if (cached != null && !(cached.missing() && System.currentTimeMillis() - cached.at() > FORGET_MISSES_MS)) {
             return cached;
         }
-        Images found = lookUp(name, set);
+        Images found = num != null ? lookUp(PRINTING + set + "/" + URLEncoder.encode(num, StandardCharsets.UTF_8)) : lookUp(name, set);
+        if (found.missing() && num != null) {
+            found = lookUp(name, set);
+        }
         if (found.missing() && set != null) {
             found = lookUp(name, null); // Forge's printing may not be one Scryfall has; any printing will do
         }
@@ -78,8 +85,11 @@ public class ImageServlet extends HttpServlet {
     }
 
     private Images lookUp(String name, String set) {
+        return lookUp(API + URLEncoder.encode(name, StandardCharsets.UTF_8) + (set == null ? "" : "&set=" + set));
+    }
+
+    private Images lookUp(String url) {
         waitYourTurn();
-        String url = API + URLEncoder.encode(name, StandardCharsets.UTF_8) + (set == null ? "" : "&set=" + set);
         try {
             HttpRequest request = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(8))
                     .header("User-Agent", "ForgeWeb/1.0 (https://github.com/Card-Forge/forge)")
