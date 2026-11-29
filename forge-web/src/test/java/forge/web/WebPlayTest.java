@@ -45,8 +45,49 @@ public class WebPlayTest {
 
     private final java.net.http.HttpClient http = java.net.http.HttpClient.newHttpClient();
 
+    /** A stand-in for Scryfall's API, for the card image tests; counts the requests per path. */
+    private com.sun.net.httpserver.HttpServer scryfall;
+    private final Map<String, Integer> scryfallHits = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private void startScryfall() throws java.io.IOException {
+        scryfall = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        scryfall.createContext("/", ex -> {
+            String path = ex.getRequestURI().getPath(), raw = ex.getRequestURI().getRawQuery();
+            String query = raw == null ? null : java.net.URLDecoder.decode(raw, java.nio.charset.StandardCharsets.UTF_8);
+            String key = path + (query == null ? "" : "?" + query);
+            int hit = scryfallHits.merge(key, 1, Integer::sum);
+            String exact = query != null && query.startsWith("exact=") ? query.substring(6).split("&")[0] : null;
+            int status;
+            String image = null;
+            if (exact != null && exact.equals("Nowhere Card")) {
+                status = 404;
+            } else if (exact != null && exact.equals("Flaky Card") && scryfallHits.getOrDefault("flaky", 0) < 1) {
+                scryfallHits.merge("flaky", 1, Integer::sum);
+                status = 500; // the first lookup fails; the next one works
+            } else if (exact != null && exact.equals("Busy Card") && hit == 1) {
+                status = 429; // Scryfall asks to slow down once
+            } else if (path.matches("/cards/[a-z0-9]+/[^/]+")) {
+                status = 200;
+                image = "https://img.test" + path; // the exact printing asked for
+            } else if (path.equals("/cards/named")) {
+                status = 200;
+                image = "https://img.test/named/" + query;
+            } else {
+                status = 404;
+            }
+            byte[] body = (image == null ? "{\"object\":\"error\"}"
+                    : "{\"image_uris\":{\"small\":\"" + image + "/small\",\"normal\":\"" + image + "/normal\"}}").getBytes();
+            ex.sendResponseHeaders(status, body.length);
+            ex.getResponseBody().write(body);
+            ex.close();
+        });
+        scryfall.start();
+        System.setProperty("forge.web.scryfall", "http://127.0.0.1:" + scryfall.getAddress().getPort());
+    }
+
     @BeforeClass(timeOut = 300_000)
     public void startServer() throws Exception {
+        startScryfall();
         server = new WebServer(PASSWORD, java.nio.file.Files.createTempDirectory("forge-web-test"));
         server.start(0);
         client = new WebSocketClient();
@@ -58,6 +99,8 @@ public class WebPlayTest {
     public void stopServer() throws Exception {
         if (client != null) client.stop();
         if (server != null) server.stop();
+        if (scryfall != null) scryfall.stop(0);
+        System.clearProperty("forge.web.scryfall");
     }
 
     /** Calls the lobby API; with host, sends the host password. Returns the status and the JSON answer. */
@@ -530,8 +573,41 @@ public class WebPlayTest {
             String land = c.get("name").getAsString();
             assertTrue(picks.has(land), "not a basic: " + c);
             assertEquals(c.get("img").getAsString() + ":" + c.get("num").getAsString(), picks.get(land).getAsString(), c.toString());
+            // and the image the browser asks for is that printing's
+            Map.Entry<Integer, String> img = image("name=" + land + "&set=" + c.get("img").getAsString() + "&num=" + c.get("num").getAsString() + "&size=small");
+            assertEquals((int) img.getKey(), 302, c.toString());
+            assertEquals(img.getValue(), "https://img.test/cards/" + c.get("img").getAsString() + "/" + c.get("num").getAsString() + "/small");
         }
         bot.session.close();
+    }
+
+    /** GET /img with the given query: the status, and where it sends the browser. */
+    private Map.Entry<Integer, String> image(String query) throws Exception {
+        java.net.http.HttpResponse<Void> r = http.send(java.net.http.HttpRequest.newBuilder(
+                new URI("http://localhost:" + server.port() + "/img?" + query)).GET().build(), java.net.http.HttpResponse.BodyHandlers.discarding());
+        return Map.entry(r.statusCode(), r.headers().firstValue("Location").orElse(""));
+    }
+
+    @Test(timeOut = 120_000)
+    public void testCardImagesAreExactAndOnlyRealMissesAreRemembered() throws Exception {
+        // an exact printing goes to that printing's image
+        Map.Entry<Integer, String> exact = image("name=Plains&set=trk&num=318&size=small");
+        assertEquals((int) exact.getKey(), 302);
+        assertEquals(exact.getValue(), "https://img.test/cards/trk/318/small");
+        assertEquals(image("name=Plains&set=trk&num=318&size=normal").getValue(), "https://img.test/cards/trk/318/normal");
+
+        // trouble at Scryfall is a 503 the browser can retry, and is not remembered: the retry works
+        Map.Entry<Integer, String> flaky = image("name=Flaky%20Card&size=small");
+        assertEquals((int) flaky.getKey(), 503, "a passing failure must not look like a missing card");
+        assertEquals((int) image("name=Flaky%20Card&size=small").getKey(), 302, "the next request asks Scryfall again");
+
+        // throttled once: the server waits and asks again within the same request
+        assertEquals((int) image("name=Busy%20Card&size=small").getKey(), 302);
+
+        // a card Scryfall doesn't have is a 404, remembered so Scryfall isn't asked again
+        assertEquals((int) image("name=Nowhere%20Card&size=small").getKey(), 404);
+        assertEquals((int) image("name=Nowhere%20Card&size=small").getKey(), 404);
+        assertEquals((int) scryfallHits.get("/cards/named?exact=Nowhere Card"), 1, scryfallHits.toString());
     }
 
     private static JsonArray myLands(Bot bot) {

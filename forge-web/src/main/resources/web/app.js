@@ -695,7 +695,7 @@ function playPage(game) {
     page(back("Home", "#/"), h("div", { class: "panel" }, "This browser isn't seated in that game. Open your invite link again, or start a new game."));
     return;
   }
-  Object.assign(G, { game, seat: mine.seat, cards: new Map(), order: store.get("order." + game, {}), failedImages: store.get("noImage", {}), retry: 0, hide: {} });
+  Object.assign(G, { game, seat: mine.seat, cards: new Map(), order: store.get("order." + game, {}), retry: 0, hide: {} });
   app.textContent = "";
   app.append(h("div", { class: "page" }, h("p", { class: "muted" }, "Connecting…")));
   connect();
@@ -815,13 +815,25 @@ function textFace(c) {
     c.text ? h("span", {}, c.text) : null);
 }
 /** The card's text, with its image laid over it once the image loads; the text stays if it never does. */
+/** Image addresses that failed even after a retry, for this page only: one printing, not every card
+    of that name, and never kept across visits (a failure is often the server waking up). */
+const failedImages = new Set();
+try { localStorage.removeItem("forge.noImage"); } catch (e) { /* an older version's permanent list */ }
+const IMAGE_RETRY_MS = 4000;
+
 function cardFace(c, size) {
   if (c.hidden) return null;
-  if (G.failedImages[c.name]) return textFace(c);
-  const img = h("img", { src: imageUrl(c, size), alt: c.name, loading: "lazy", draggable: "false" });
+  const url = imageUrl(c, size);
+  if (failedImages.has(url)) return textFace(c);
+  const img = h("img", { src: url, alt: c.name, loading: "lazy", draggable: "false" });
+  let retried = false;
   img.addEventListener("error", () => {
-    G.failedImages[c.name] = 1;
-    store.set("noImage", G.failedImages);
+    if (!retried) { // try once more: the server may have been starting up, or Scryfall busy
+      retried = true;
+      setTimeout(() => { img.src = url + "&retry=1"; }, IMAGE_RETRY_MS);
+      return;
+    }
+    failedImages.add(url);
     img.remove();
   });
   return [textFace(c), img];
