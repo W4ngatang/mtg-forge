@@ -96,7 +96,14 @@ public class WebServer {
         }), "/ws");
         context.addServlet(new ServletHolder("api", new ApiServlet(this)), "/api/*");
         context.addServlet(new ServletHolder("img", new ImageServlet()), "/img");
-        context.addServlet(new ServletHolder("static", DefaultServlet.class), "/");
+        // the page names its script and styles by version; everything else is checked on each load
+        ServletHolder index = new ServletHolder("index", new IndexServlet());
+        context.addServlet(index, "");
+        context.addServlet(index, "/index.html");
+        ServletHolder files = new ServletHolder("static", DefaultServlet.class);
+        files.setInitParameter("cacheControl", "no-cache");
+        files.setInitParameter("etags", "true");
+        context.addServlet(files, "/");
         jetty.setHandler(context);
         jetty.start();
     }
